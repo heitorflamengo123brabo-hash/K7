@@ -1,0 +1,508 @@
+-- K7 HUB | V13 (GK Auto Dive Pro + Reach 100) - Blue Lock Rivals
+-- Previsão tridimensional de trajetória e defesa de longo alcance.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local Config = {
+    -- Auto Dive (GK)
+    DiveAtivo = false,
+    DistanciaDefesa = 150,    -- Defende bolas de até 150 studs (campo todo)
+    TempoAntecipacao = 0.35, -- Tempo de reação para pular (aumentado para bolas rápidas)
+    -- Reach
+    ReachAtivo = false,
+    ReachDistancia = 100,     -- Reach de 100 studs
+    UpdateRate = 0.02        
+}
+
+local UltimoPulo = 0
+local CharAtual = nil
+local HRP = nil
+local Hum = nil
+local BotaoEncontrado = "Procurando..."
+
+local function updateChar()
+    CharAtual = LocalPlayer.Character
+    if CharAtual then
+        HRP = CharAtual:WaitForChild("HumanoidRootPart", 5)
+        Hum = CharAtual:WaitForChild("Humanoid", 5)
+    end
+end
+LocalPlayer.CharacterAdded:Connect(updateChar)
+updateChar()
+
+-- ==========================================
+-- LÓGICA: ACHAR BOLA
+-- ==========================================
+local function getBola()
+    local menorDist = 200
+    local melhorBola = nil
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if obj:IsA("BasePart") and (obj.Name:lower():find("ball") or obj.Name:lower():find("bola") or (obj:IsA("Part") and obj.Shape == Enum.PartType.Ball)) then
+            if HRP then
+                local d = (obj.Position - HRP.Position).Magnitude
+                if d < menorDist then
+                    menorDist = d
+                    melhorBola = obj
+                end
+            end
+        end
+    end
+    return melhorBola, menorDist
+end
+
+-- ==========================================
+-- LÓGICA: REACH 100
+-- ==========================================
+local function executarReach(bola)
+    if not bola or not CharAtual then return end
+    local dist = (bola.Position - HRP.Position).Magnitude
+    
+    if dist <= Config.ReachDistancia then
+        pcall(function()
+            for _, part in ipairs(CharAtual:GetChildren()) do
+                if part:IsA("BasePart") then
+                    firetouchinterest(part, bola, 0)
+                    firetouchinterest(part, bola, 1)
+                end
+            end
+        end)
+        
+        -- Puxa a bola se estiver longe (efeito ímã)
+        if dist > 4 and dist <= Config.ReachDistancia then
+            pcall(function()
+                local dir = (HRP.Position - bola.Position).Unit
+                -- Força maior para puxar de 100 studs
+                bola.AssemblyLinearVelocity = dir * 80 + Vector3.new(0, 20, 0)
+            end)
+        end
+    end
+end
+
+-- ==========================================
+-- LÓGICA: AUTO DIVE GK (PREVISÃO 3D)
+-- ==========================================
+local function getBotaoMergulho()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not playerGui then return nil end
+    
+    local possiveis = {"mergulho", "dive", "defesa", "defender", "gk", "goalkeeper", "block", "pular"}
+    
+    for _, gui in ipairs(playerGui:GetDescendants()) do
+        if gui:IsA("GuiButton") and gui.Visible then
+            local nome = string.lower(gui.Name)
+            local texto = ""
+            if gui:IsA("TextButton") then texto = string.lower(gui.Text) end
+            
+            for _, p in ipairs(possiveis) do
+                if texto:find(p) or nome:find(p) then
+                    BotaoEncontrado = gui.Name
+                    return gui
+                end
+            end
+        end
+    end
+    BotaoEncontrado = "Coordenada Fixa (Lado)"
+    return nil
+end
+
+local function forcarMergulho(direcaoX)
+    if tick() - UltimoPulo < 0.8 then return end 
+    UltimoPulo = tick()
+    
+    task.spawn(function()
+        -- 1. Pula para alcançar bolas altas
+        pcall(function()
+            if Hum then 
+                Hum.Jump = true 
+                Hum:ChangeState(Enum.HumanoidStateType.Jumping) 
+            end
+        end)
+
+        -- 2. Acha o botão de mergulho ou clica na tela
+        local btn = getBotaoMergulho()
+        local posX, posY
+        
+        if btn then
+            posX = btn.AbsolutePosition.X + (btn.AbsoluteSize.X / 2)
+            posY = btn.AbsolutePosition.Y + (btn.AbsoluteSize.Y / 2)
+        else
+            local viewport = workspace.CurrentCamera.ViewportSize
+            posY = viewport.Y * 0.5
+            -- Clica no lado da tela que a bola está indo
+            if direcaoX > 0 then
+                posX = viewport.X * 0.90 
+            else
+                posX = viewport.X * 0.10 
+            end
+        end
+        
+        -- 3. Executa o clique/toque
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(posX, posY, 0, true, game, 1)
+            task.wait(0.1)
+            VirtualInputManager:SendMouseButtonEvent(posX, posY, 0, false, game, 1)
+        end)
+        
+        -- 4. Envia Shift (Dash/Mergulho do BLR)
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game)
+        end)
+    end)
+end
+
+-- ==========================================
+-- LOOP PRINCIPAL (LÓGICA DE GOLEIRO PRO)
+-- ==========================================
+local TempoDecorrido = 0
+RunService.Heartbeat:Connect(function(dt)
+    TempoDecorrido = TempoDecorrido + dt
+    if TempoDecorrido < Config.UpdateRate then return end
+    TempoDecorrido = 0
+
+    if not HRP or not Hum or Hum.Health <= 0 then return end
+
+    -- Executa Reach 100
+    if Config.ReachAtivo then
+        local bolaReach = getBola()
+        if bolaReach then executarReach(bolaReach) end
+    end
+
+    -- Executa Auto Dive Pro
+    if Config.DiveAtivo then
+        local bola, dist = getBola()
+        if bola then
+            local velBola = bola.AssemblyLinearVelocity
+            
+            -- Só age se a bola estiver se movendo rápido
+            if velBola.Magnitude > 8 then
+                local grav = Workspace.Gravity
+                local posBola = bola.Position
+                local posPlayer = HRP.Position
+                
+                -- Previsão Tridimensional (Prevê onde a bola cruza a linha do goleiro)
+                -- Distância em X e Z
+                local distZ = posBola.Z - posPlayer.Z
+                local distX = posBola.X - posPlayer.X
+                
+                -- Velocidade em X e Z
+                local velZ = velBola.Z
+                local velX = velBola.X
+                
+                -- Calcula o tempo para cruzar o eixo Z e o eixo X
+                local tZ = (math.abs(velZ) > 0.1) and (distZ / velZ) or 999
+                local tX = (math.abs(velX) > 0.1) and (distX / velX) or 999
+                
+                -- Pega o menor tempo positivo (o momento exato que a bola chega na área do goleiro)
+                local tempoChegada = math.min(tZ, tX)
+                
+                if tempoChegada > 0 and tempoChegada < 2.5 and dist <= Config.DistanciaDefesa then
+                    -- Calcula a posição futura exata usando física de projéteis
+                    local futureX = posBola.X + (velX * tempoChegada)
+                    local futureY = posBola.Y + (velBola.Y * tempoChegada) - (0.5 * grav * (tempoChegada^2))
+                    local futureZ = posBola.Z + (velZ * tempoChegada)
+
+                    local diffX = futureX - posPlayer.X
+                    
+                    -- 1. Move o goleiro para o lado correto (acompanha a bola)
+                    if math.abs(diffX) > 1 then
+                        Hum:MoveTo(Vector3.new(futureX, posPlayer.Y, posPlayer.Z))
+                    end
+                    
+                    -- 2. Mergulha se a bola estiver chegando no tempo de reação
+                    if tempoChegada <= Config.TempoAntecipacao then
+                        -- Garante que a bola vai passar na altura do corpo (não vai muito por cima)
+                        if futureY > (posPlayer.Y - 6) and futureY < (posPlayer.Y + 8) then 
+                            forcarMergulho(diffX)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- ==========================================
+-- SISTEMA DE KEY E INTERFACE (K7)
+-- ==========================================
+local guiParent = (gethui and gethui()) or CoreGui
+if guiParent:FindFirstChild("K7_V12_GK") then guiParent.K7_V12_GK:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "K7_V12_GK"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = guiParent
+
+-- UI DA KEY
+local KeyFrame = Instance.new("Frame", ScreenGui)
+KeyFrame.Size = UDim2.new(0, 260, 0, 130)
+KeyFrame.Position = UDim2.new(0.5, -130, 0.5, -65)
+KeyFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+KeyFrame.BorderSizePixel = 0
+Instance.new("UICorner", KeyFrame).CornerRadius = UDim.new(0, 8)
+local keyStroke = Instance.new("UIStroke", KeyFrame)
+keyStroke.Color = Color3.fromRGB(220, 30, 30)
+
+local KeyTitle = Instance.new("TextLabel", KeyFrame)
+KeyTitle.Size = UDim2.new(1, 0, 0, 30)
+KeyTitle.BackgroundTransparency = 1
+KeyTitle.Text = "K7 HUB | GK EDITION (BLR)"
+KeyTitle.TextColor3 = Color3.fromRGB(220, 30, 30)
+KeyTitle.Font = Enum.Font.GothamBlack
+KeyTitle.TextSize = 13
+
+local KeyBox = Instance.new("TextBox", KeyFrame)
+KeyBox.Size = UDim2.new(1, -40, 0, 35)
+KeyBox.Position = UDim2.new(0, 20, 0, 35)
+KeyBox.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+KeyBox.Text = ""
+KeyBox.PlaceholderText = "Digite a Key (k7)"
+KeyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+KeyBox.Font = Enum.Font.GothamBold
+KeyBox.TextSize = 14
+KeyBox.ClearTextOnFocus = false
+Instance.new("UICorner", KeyBox).CornerRadius = UDim.new(0, 6)
+
+local KeyBtn = Instance.new("TextButton", KeyFrame)
+KeyBtn.Size = UDim2.new(1, -40, 0, 35)
+KeyBtn.Position = UDim2.new(0, 20, 0, 80)
+KeyBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+KeyBtn.Text = "Verificar"
+KeyBtn.TextColor3 = Color3.fromRGB(220, 30, 30)
+KeyBtn.Font = Enum.Font.GothamBold
+Instance.new("UICorner", KeyBtn).CornerRadius = UDim.new(0, 6)
+
+local KeyStatus = Instance.new("TextLabel", KeyFrame)
+KeyStatus.Size = UDim2.new(1, 0, 0, 20)
+KeyStatus.Position = UDim2.new(0, 0, 1, -20)
+KeyStatus.BackgroundTransparency = 1
+KeyStatus.Text = ""
+KeyStatus.TextColor3 = Color3.fromRGB(255, 100, 100)
+KeyStatus.Font = Enum.Font.Gotham
+KeyStatus.TextSize = 10
+
+-- UI PRINCIPAL
+local MainFrame = Instance.new("Frame", ScreenGui)
+MainFrame.Size = UDim2.new(0, 260, 0, 180)
+MainFrame.Position = UDim2.new(0.5, -130, 0.5, -90)
+MainFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = false
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 8)
+local stroke = Instance.new("UIStroke", MainFrame)
+stroke.Color = Color3.fromRGB(220, 30, 30)
+
+local MiniBtn = Instance.new("TextButton", ScreenGui)
+MiniBtn.Size = UDim2.new(0, 60, 0, 40)
+MiniBtn.Position = UDim2.new(0, 20, 0.5, -20)
+MiniBtn.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+MiniBtn.Text = "K7"
+MiniBtn.TextColor3 = Color3.fromRGB(220, 30, 30)
+MiniBtn.Font = Enum.Font.GothamBlack
+MiniBtn.TextSize = 16
+MiniBtn.Visible = false
+MiniBtn.BorderSizePixel = 0
+Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 8)
+local miniStroke = Instance.new("UIStroke", MiniBtn)
+miniStroke.Color = Color3.fromRGB(220, 30, 30)
+
+KeyBtn.MouseButton1Click:Connect(function()
+    if string.lower(KeyBox.Text) == "k7" then
+        KeyStatus.Text = "Key correta! Carregando..."
+        KeyStatus.TextColor3 = Color3.fromRGB(50, 220, 100)
+        task.wait(0.5)
+        KeyFrame.Visible = false
+        MainFrame.Visible = true
+    else
+        KeyStatus.Text = "Key incorreta."
+        KeyStatus.TextColor3 = Color3.fromRGB(255, 100, 100)
+    end
+end)
+
+local TopBar = Instance.new("Frame", MainFrame)
+TopBar.Size = UDim2.new(1, 0, 0, 30)
+TopBar.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+TopBar.BorderSizePixel = 0
+Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 8)
+
+local Title = Instance.new("TextLabel", TopBar)
+Title.Size = UDim2.new(1, -40, 1, 0)
+Title.Position = UDim2.new(0, 10, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "K7 | GOALKEEPER PRO (BLR)"
+Title.TextColor3 = Color3.fromRGB(220, 30, 30)
+Title.Font = Enum.Font.GothamBlack
+Title.TextSize = 11
+Title.TextXAlignment = Enum.TextXAlignment.Left
+
+local MinBtn = Instance.new("TextButton", TopBar)
+MinBtn.Size = UDim2.new(0, 25, 0, 25)
+MinBtn.Position = UDim2.new(1, -30, 0, 2)
+MinBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+MinBtn.Text = "-"
+MinBtn.TextColor3 = Color3.fromRGB(220, 30, 30)
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 16
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 4)
+
+MinBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = false
+    MiniBtn.Visible = true
+end)
+
+MiniBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = true
+    MiniBtn.Visible = false
+end)
+
+local function makeDraggable(frame, dragHandle)
+    local dragging, dragInput, dragStart, startPos
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+makeDraggable(MainFrame, TopBar)
+makeDraggable(MiniBtn, MiniBtn)
+
+local TabContainer = Instance.new("Frame", MainFrame)
+TabContainer.Size = UDim2.new(1, -20, 0, 25)
+TabContainer.Position = UDim2.new(0, 10, 0, 35)
+TabContainer.BackgroundTransparency = 1
+
+local TabDive = Instance.new("TextButton", TabContainer)
+TabDive.Size = UDim2.new(0.5, -5, 1, 0)
+TabDive.Position = UDim2.new(0, 0, 0, 0)
+TabDive.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+TabDive.Text = "AUTO DIVE (GK)"
+TabDive.TextColor3 = Color3.fromRGB(220, 30, 30)
+TabDive.Font = Enum.Font.GothamBold
+TabDive.TextSize = 11
+Instance.new("UICorner", TabDive).CornerRadius = UDim.new(0, 4)
+
+local TabReach = Instance.new("TextButton", TabContainer)
+TabReach.Size = UDim2.new(0.5, -5, 1, 0)
+TabReach.Position = UDim2.new(0.5, 5, 0, 0)
+TabReach.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+TabReach.Text = "REACH 100"
+TabReach.TextColor3 = Color3.fromRGB(150, 150, 150)
+TabReach.Font = Enum.Font.GothamBold
+TabReach.TextSize = 11
+Instance.new("UICorner", TabReach).CornerRadius = UDim.new(0, 4)
+
+local PageDive = Instance.new("Frame", MainFrame)
+PageDive.Size = UDim2.new(1, -20, 0, 90)
+PageDive.Position = UDim2.new(0, 10, 0, 65)
+PageDive.BackgroundTransparency = 1
+
+local PageReach = Instance.new("Frame", MainFrame)
+PageReach.Size = UDim2.new(1, -20, 0, 90)
+PageReach.Position = UDim2.new(0, 10, 0, 65)
+PageReach.BackgroundTransparency = 1
+PageReach.Visible = false
+
+TabDive.MouseButton1Click:Connect(function()
+    PageDive.Visible = true
+    PageReach.Visible = false
+    TabDive.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    TabDive.TextColor3 = Color3.fromRGB(220, 30, 30)
+    TabReach.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    TabReach.TextColor3 = Color3.fromRGB(150, 150, 150)
+end)
+
+TabReach.MouseButton1Click:Connect(function()
+    PageDive.Visible = false
+    PageReach.Visible = true
+    TabReach.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    TabReach.TextColor3 = Color3.fromRGB(220, 30, 30)
+    TabDive.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    TabDive.TextColor3 = Color3.fromRGB(150, 150, 150)
+end)
+
+local DebugText = Instance.new("TextLabel", PageDive)
+DebugText.Size = UDim2.new(1, 0, 0, 15)
+DebugText.Position = UDim2.new(0, 0, 0, 0)
+DebugText.BackgroundTransparency = 1
+DebugText.Text = "Alvo: " .. BotaoEncontrado
+DebugText.TextColor3 = Color3.fromRGB(150, 150, 150)
+DebugText.Font = Enum.Font.Gotham
+DebugText.TextSize = 10
+
+local BtnDive = Instance.new("TextButton", PageDive)
+BtnDive.Size = UDim2.new(1, 0, 0, 40)
+BtnDive.Position = UDim2.new(0, 0, 0, 20)
+BtnDive.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+BtnDive.Text = "AUTO MERGULHO: OFF"
+BtnDive.TextColor3 = Color3.fromRGB(220, 30, 30)
+BtnDive.Font = Enum.Font.GothamBold
+Instance.new("UICorner", BtnDive).CornerRadius = UDim.new(0, 6)
+
+BtnDive.MouseButton1Click:Connect(function()
+    Config.DiveAtivo = not Config.DiveAtivo
+    if Config.DiveAtivo then
+        BtnDive.Text = "AUTO MERGULHO: ON"
+        BtnDive.TextColor3 = Color3.fromRGB(50, 220, 100)
+    else
+        BtnDive.Text = "AUTO MERGULHO: OFF"
+        BtnDive.TextColor3 = Color3.fromRGB(220, 30, 30)
+    end
+end)
+
+local BtnReach = Instance.new("TextButton", PageReach)
+BtnReach.Size = UDim2.new(1, 0, 0, 40)
+BtnReach.Position = UDim2.new(0, 0, 0, 10)
+BtnReach.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+BtnReach.Text = "REACH (ÍMÃ 100): OFF"
+BtnReach.TextColor3 = Color3.fromRGB(220, 30, 30)
+BtnReach.Font = Enum.Font.GothamBold
+Instance.new("UICorner", BtnReach).CornerRadius = UDim.new(0, 6)
+
+BtnReach.MouseButton1Click:Connect(function()
+    Config.ReachAtivo = not Config.ReachAtivo
+    if Config.ReachAtivo then
+        BtnReach.Text = "REACH (ÍMÃ 100): ON"
+        BtnReach.TextColor3 = Color3.fromRGB(50, 220, 100)
+    else
+        BtnReach.Text = "REACH (ÍMÃ 100): OFF"
+        BtnReach.TextColor3 = Color3.fromRGB(220, 30, 30)
+    end
+end)
+
+local InfoReach = Instance.new("TextLabel", PageReach)
+InfoReach.Size = UDim2.new(1, 0, 0, 20)
+InfoReach.Position = UDim2.new(0, 0, 0, 55)
+InfoReach.BackgroundTransparency = 1
+InfoReach.Text = "Puxa a bola para os pés (100 studs)."
+InfoReach.TextColor3 = Color3.fromRGB(120, 120, 120)
+InfoReach.Font = Enum.Font.Gotham
+InfoReach.TextSize = 10
+
+task.spawn(function()
+    while task.wait(1) do
+        if ScreenGui.Parent and Config.DiveAtivo then
+            getBotaoMergulho()
+            DebugText.Text = "Alvo: " .. BotaoEncontrado
+        end
+    end
+end) bote em loadstring
